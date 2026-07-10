@@ -1,0 +1,94 @@
+import { Pool, PoolConfig } from 'pg';
+import { env } from './env.js';
+
+const poolConfig: PoolConfig = {
+  connectionString: env.DATABASE_URL,
+  max: 20,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 5000,
+};
+
+if (env.NODE_ENV === 'development') {
+  poolConfig.ssl = false;
+}
+
+export const pool = new Pool(poolConfig);
+
+pool.on('error', (err) => {
+  console.error('Unexpected error on idle database client:', err);
+  process.exit(-1);
+});
+
+/**
+ * Execute a parameterized query and return all rows.
+ */
+export async function query<T>(sql: string, params?: unknown[]): Promise<T[]> {
+  const result = await pool.query(sql, params);
+  return result.rows as T[];
+}
+
+/**
+ * Execute a parameterized query and return the first row, or null.
+ */
+export async function queryOne<T>(sql: string, params?: unknown[]): Promise<T | null> {
+  const result = await pool.query(sql, params);
+  return (result.rows[0] as T) ?? null;
+}
+
+/**
+ * Ensure all required tables exist. Safe to call on every startup.
+ * Uses simple CREATE TABLE IF NOT EXISTS (no ALTERs — DB can be dropped and recreated).
+ */
+export async function initializeSchema(): Promise<void> {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS users (
+      id                  SERIAL PRIMARY KEY,
+      email               TEXT UNIQUE NOT NULL,
+      password_hash       TEXT NOT NULL,
+      role                TEXT NOT NULL DEFAULT 'viewer' CHECK(role IN ('admin','viewer','submitter')),
+      entity_code         TEXT,
+      country             TEXT,
+      must_change_password BOOLEAN NOT NULL DEFAULT true,
+      is_active           BOOLEAN NOT NULL DEFAULT true,
+      created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_login          TIMESTAMPTZ
+    );
+
+    CREATE TABLE IF NOT EXISTS user_refresh_tokens (
+      id          SERIAL PRIMARY KEY,
+      user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      token_hash  TEXT NOT NULL,
+      expires_at  TIMESTAMPTZ NOT NULL,
+      revoked     BOOLEAN NOT NULL DEFAULT false,
+      created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_refresh_token_lookup
+      ON user_refresh_tokens(user_id, token_hash, expires_at);
+
+    CREATE TABLE IF NOT EXISTS no_requests (
+      id                  SERIAL PRIMARY KEY,
+      submitter_user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      submitter_name      TEXT NOT NULL,
+      reference_no        TEXT NOT NULL,
+      date_of_submission  DATE NOT NULL,
+      status              TEXT NOT NULL DEFAULT 'pending'
+                          CHECK(status IN ('pending','under_review','approved','rejected','resubmission_required')),
+      date_of_approbation DATE,
+      title               TEXT NOT NULL,
+      activities          TEXT,
+      budget_demanded     NUMERIC(15,2),
+      documents           TEXT[] NOT NULL DEFAULT '{}',
+      comments            TEXT,
+      created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_no_requests_submitter
+      ON no_requests(submitter_user_id);
+    CREATE INDEX IF NOT EXISTS idx_no_requests_status
+      ON no_requests(status);
+    CREATE INDEX IF NOT EXISTS idx_no_requests_reference
+      ON no_requests(reference_no);
+  `);
+}
