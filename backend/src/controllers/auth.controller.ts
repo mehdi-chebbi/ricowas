@@ -3,7 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { UserModel } from '../models/user.model.js';
 import { comparePassword, hashPassword } from '../utils/password.js';
 import { generateAccessToken, generateRefreshToken, verifyToken } from '../middleware/auth.js';
-import { hashToken } from '../utils/tokens.js';
+import { hashToken, parseDurationToMs } from '../utils/tokens.js';
 import { env, isProd } from '../config/env.js';
 import type { UserRole } from '../types/user.js';
 
@@ -26,10 +26,25 @@ export const changePasswordSchema = z.object({
     .min(8, 'Le mot de passe doit contenir au moins 8 caractères')
     .regex(/[A-Z]/, 'Le mot de passe doit contenir au moins une majuscule')
     .regex(/[a-z]/, 'Le mot de passe doit contenir au moins une minuscule')
-    .regex(/[0-9]/, 'Le mot de passe doit contenir au moins un chiffre'),
+    .regex(/[0-9]/, 'Le mot de passe doit contenir au moins un chiffre')
+    .regex(/[^A-Za-z0-9]/, 'Le mot de passe doit contenir au moins un caractère spécial'),
 });
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/**
+ * In-flight refresh cache: prevents concurrent refresh requests (e.g. multiple
+ * browser tabs, or parallel 401 retries) from each rotating the token
+ * independently — which would revoke the token the first request just issued
+ * and log the user out.
+ *
+ * Keyed by the OLD refresh token hash. Within the grace window, any concurrent
+ * request presenting the same old token receives the SAME new token pair.
+ * The old token is revoked after the first rotation, so legitimate traffic
+ * won't hit this cache after the window expires.
+ */
+const refreshGraceWindowMs = 10_000;
+const inflightRefreshes = new Map<string, { accessToken: string; refreshToken: string }>();
 
 function setAuthCookies(res: Response, accessToken: string, refreshToken: string): void {
   const secure = isProd;
@@ -39,22 +54,24 @@ function setAuthCookies(res: Response, accessToken: string, refreshToken: string
     httpOnly: true,
     secure,
     sameSite,
-    maxAge: 15 * 60 * 1000,
+    maxAge: parseDurationToMs(env.JWT_EXPIRES_IN),
     path: '/',
   });
 
+  // Scope to /api/auth (not just /api/auth/refresh) so /logout can read it too.
+  // Without this, logout never sees the refresh cookie and cannot revoke it server-side.
   res.cookie('refreshToken', refreshToken, {
     httpOnly: true,
     secure,
     sameSite,
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-    path: '/api/auth/refresh',
+    maxAge: parseDurationToMs(env.JWT_REFRESH_EXPIRES_IN),
+    path: '/api/auth',
   });
 }
 
 function clearAuthCookies(res: Response): void {
   res.clearCookie('accessToken', { path: '/' });
-  res.clearCookie('refreshToken', { path: '/api/auth/refresh' });
+  res.clearCookie('refreshToken', { path: '/api/auth' });
 }
 
 function userResponse(user: { id: number; email: string; role: UserRole; entity_code: string | null; country: string | null; must_change_password: boolean }) {
@@ -154,7 +171,9 @@ export async function changePassword(req: Request, res: Response, next: NextFunc
 
     const { current_password, new_password } = req.body;
 
-    const user = await UserModel.findByEmail(req.user.email);
+    // Look up by id (stable) instead of email — email is not guaranteed immutable
+    // and userId is the canonical identifier carried in the JWT.
+    const user = await UserModel.findByIdWithHash(req.user.userId);
     if (!user) {
       res.status(401).json({ error: 'Utilisateur introuvable' });
       return;
@@ -208,7 +227,20 @@ export async function refreshAccessToken(req: Request, res: Response, next: Next
       return;
     }
 
-    const tokenExists = await UserModel.findRefreshToken(payload.userId, hashToken(refreshToken));
+    const oldTokenHash = hashToken(refreshToken);
+
+    // ─── Concurrent refresh guard ──────────────────────────────────────────
+    // If another request already rotated this exact token within the grace
+    // window, reuse its result instead of rotating again. This prevents
+    // multi-tab / parallel-401 scenarios from logging the user out.
+    const cached = inflightRefreshes.get(oldTokenHash);
+    if (cached) {
+      setAuthCookies(res, cached.accessToken, cached.refreshToken);
+      res.json({ success: true });
+      return;
+    }
+
+    const tokenExists = await UserModel.findRefreshToken(payload.userId, oldTokenHash);
     if (!tokenExists) {
       clearAuthCookies(res);
       res.status(401).json({ error: 'Token de rafraîchissement révoqué' });
@@ -222,7 +254,7 @@ export async function refreshAccessToken(req: Request, res: Response, next: Next
       return;
     }
 
-    await UserModel.revokeRefreshToken(payload.userId, hashToken(refreshToken));
+    await UserModel.revokeRefreshToken(payload.userId, oldTokenHash);
 
     const newAccessToken = generateAccessToken(user.id, user.email, user.role);
     const newRefreshToken = generateRefreshToken(user.id, user.email, user.role);
@@ -230,6 +262,10 @@ export async function refreshAccessToken(req: Request, res: Response, next: Next
     const refreshDecoded = verifyToken(newRefreshToken, env.JWT_REFRESH_SECRET);
     const expiresAt = new Date(refreshDecoded.exp! * 1000);
     await UserModel.storeRefreshToken(user.id, hashToken(newRefreshToken), expiresAt);
+
+    // Cache the new pair so concurrent requests with the same old token reuse it
+    inflightRefreshes.set(oldTokenHash, { accessToken: newAccessToken, refreshToken: newRefreshToken });
+    setTimeout(() => inflightRefreshes.delete(oldTokenHash), refreshGraceWindowMs);
 
     setAuthCookies(res, newAccessToken, newRefreshToken);
 
@@ -255,7 +291,8 @@ export const createUserSchema = z.object({
     .min(8, 'Le mot de passe doit contenir au moins 8 caractères')
     .regex(/[A-Z]/, 'Doit contenir au moins une majuscule')
     .regex(/[a-z]/, 'Doit contenir au moins une minuscule')
-    .regex(/[0-9]/, 'Doit contenir au moins un chiffre'),
+    .regex(/[0-9]/, 'Doit contenir au moins un chiffre')
+    .regex(/[^A-Za-z0-9]/, 'Doit contenir au moins un caractère spécial'),
   role: z.enum(validRoles).default('viewer'),
   entity_code: z.string().max(50).optional().or(z.literal('')),
   country: z.string().max(100).optional().or(z.literal('')),
@@ -287,7 +324,8 @@ export const resetPasswordSchema = z.object({
     .min(8, 'Le mot de passe doit contenir au moins 8 caractères')
     .regex(/[A-Z]/, 'Doit contenir au moins une majuscule')
     .regex(/[a-z]/, 'Doit contenir au moins une minuscule')
-    .regex(/[0-9]/, 'Doit contenir au moins un chiffre'),
+    .regex(/[0-9]/, 'Doit contenir au moins un chiffre')
+    .regex(/[^A-Za-z0-9]/, 'Doit contenir au moins un caractère spécial'),
 });
 
 export async function listUsers(_req: Request, res: Response, next: NextFunction): Promise<void> {

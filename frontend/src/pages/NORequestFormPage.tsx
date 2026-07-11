@@ -33,6 +33,8 @@ const NORequestFormPage: FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [isFetching, setIsFetching] = useState(isEditMode);
   const [serverError, setServerError] = useState('');
+  const [deletingDoc, setDeletingDoc] = useState<string | null>(null);
+  const [docError, setDocError] = useState('');
 
   // Fetch existing data in edit mode
   useEffect(() => {
@@ -65,6 +67,29 @@ const NORequestFormPage: FC = () => {
 
     fetchNO();
   }, [id, isEditMode, navigate]);
+
+  // Delete a single existing document (edit mode only).
+  const handleDeleteDocument = async (relativePath: string) => {
+    if (!id) return;
+    const noId = parseInt(id, 10);
+    if (isNaN(noId)) return;
+
+    const filename = relativePath.split('/').pop() ?? relativePath;
+    const confirmed = window.confirm(`Supprimer le document "${filename.replace(/^\d+-/, '')}" ?`);
+    if (!confirmed) return;
+
+    setDeletingDoc(relativePath);
+    setDocError('');
+    try {
+      const updated = await noRequestService.deleteDocument(noId, relativePath);
+      setExistingDocuments(updated.documents || []);
+    } catch (err) {
+      const apiErr = (err as { response?: { data?: ApiError } })?.response?.data;
+      setDocError(apiErr?.error || 'Erreur lors de la suppression du document.');
+    } finally {
+      setDeletingDoc(null);
+    }
+  };
 
   const validate = (): boolean => {
     const newErrors: FormErrors = {};
@@ -302,23 +327,42 @@ const NORequestFormPage: FC = () => {
             {existingDocuments.length > 0 && (
               <div className="mb-3">
                 <p className="text-[11px] text-slate-400 mb-1.5">Documents existants :</p>
+                {docError && (
+                  <p className="text-[11px] text-red-500 mb-1.5">{docError}</p>
+                )}
                 <div className="space-y-1.5">
-                  {existingDocuments.map((doc, idx) => (
-                    <div key={idx} className="flex items-center gap-2 px-3 py-2 bg-slate-50 rounded-lg border border-slate-100">
-                      <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-slate-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
-                      </svg>
-                      <span className="text-xs text-slate-600 truncate flex-1">{doc.split('/').pop()}</span>
-                      <a
-                        href={`/api/uploads/${doc}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-[10px] text-brand-600 hover:text-brand-700 shrink-0"
-                      >
-                        Télécharger
-                      </a>
-                    </div>
-                  ))}
+                  {existingDocuments.map((doc, idx) => {
+                    const filename = doc.split('/').pop() ?? doc;
+                    const displayName = filename.replace(/^\d+-/, '');
+                    const isDeleting = deletingDoc === doc;
+                    return (
+                      <div key={idx} className="flex items-center gap-2 px-3 py-2 bg-slate-50 rounded-lg border border-slate-100">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="w-3.5 h-3.5 text-slate-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+                        </svg>
+                        <span className="text-xs text-slate-600 truncate flex-1" title={displayName}>{displayName}</span>
+                        {/* Download (auth'd endpoint — cookie sent automatically) */}
+                        <a
+                          href={isEditMode ? noRequestService.getDocumentDownloadURL(parseInt(id!, 10), doc) : '#'}
+                          className="text-[10px] text-brand-600 hover:text-brand-700 shrink-0"
+                          aria-label={`Télécharger ${displayName}`}
+                        >
+                          Télécharger
+                        </a>
+                        {/* Delete (only in editable states) */}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDocument(doc)}
+                          disabled={isDeleting}
+                          className="text-[10px] text-red-500 hover:text-red-700 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                          aria-label={`Supprimer ${displayName}`}
+                          title="Supprimer ce document"
+                        >
+                          {isDeleting ? '...' : 'Supprimer'}
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

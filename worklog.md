@@ -102,11 +102,19 @@ Target: React 19 + Express + PostgreSQL + Tailwind CSS, Docker Compose deploymen
 ## Remaining (Ordered)
 
 ### 3. App Layout (Frontend)
-- [ ] Sidebar navigation (collapsible on mobile)
-- [ ] Top bar (breadcrumb/title, user badge, logout button)
-- [ ] Main content area
-- [ ] Responsive design (mobile hamburger menu)
+- [x] Sidebar navigation (collapsible on mobile) — unified `AppLayout` component, drawer + overlay on mobile, fixed on desktop
+- [x] Top bar (breadcrumb/title, user badge, logout button) — desktop + mobile top bar with route-derived title, user badge (email + role chip), change-password button, logout
+- [x] Main content area
+- [x] Responsive design (mobile hamburger menu)
 - [ ] Partner logos (OSS + Adaptation Fund) — need image assets
+
+**Notes**
+- Created unified `frontend/src/components/AppLayout.tsx` (single source of truth: sidebar + top bar + footer + voluntary change-password modal).
+- Refactored `ViewerLayout`, `AdminLayout`, `SubmitterLayout` into thin wrappers passing `navItems` + `roleLabel` + `routeTitles`.
+- Fixed inconsistency: Submitter previously had no sidebar (top-bar only); now consistent with Viewer/Admin.
+- Fixed dead feature: change-password trigger now wired into top bar (was unreachable in `ProtectedRoute`).
+- Title resolver uses longest-prefix match across `routeTitles` + `navItems`.
+- Sticky footer via `min-h-screen` + `flex-col` + `mt-auto`.
 
 ### 4. Entities (Backend + Frontend + DB)
 - [ ] DB: `entities` table + auto-init in `initializeSchema()`
@@ -140,13 +148,27 @@ Target: React 19 + Express + PostgreSQL + Tailwind CSS, Docker Compose deploymen
 - [x] Added `recharts` to package.json
 
 ### 6. Dashboard (Frontend + Backend)
-- [ ] Backend: stats endpoints (summary, by status, by entity, timeline, etc.)
-- [ ] Frontend: KPI cards, charts (Chart.js or Recharts), recent requests table
+- [x] Backend: stats endpoints — `GET /api/no-requests/viewer/stats` (total, total_budget, by_status, by_entity, by_month)
+- [x] Frontend: KPI cards + 4 Recharts charts (donut by status, horizontal bar by entity, area by month, bar by budget) on ViewerDashboardPage
+- [x] DashboardPage: role-based redirect (viewer → /viewer dashboard, admin → /admin, submitter → /submitter/nos)
 
 ### 7. Statistics Page (Frontend + Backend)
-- [ ] Processing time by entity
-- [ ] Resubmission rates
-- [ ] Activity breakdown
+- [x] Processing time by entity (AVG/MIN/MAX days to approve, approved-only)
+- [x] Resubmission rates (% of NOs that ever hit resubmission_required, per entity)
+- [x] Activity breakdown (top-15 keywords from free-text activities field, stopword-filtered)
+
+**Backend**
+- [x] New `no_request_status_history` table (audit trail: no_request_id, from_status, to_status, changed_by_user_id, comment, created_at) + indexes, auto-created in `initializeSchema()`
+- [x] `NORequestModel.updateStatusWithHistory()` — transactional status update + history insert (replaces non-transactional `updateStatus` in viewer flow)
+- [x] Viewer `updateNOStatus` controller now writes history rows (actor = `req.user.userId`)
+- [x] `NORequestModel.getStatistics()` — 3 metric queries (date-diff arithmetic for processing time, history-table join for resubmission, word-frequency for activities)
+- [x] `GET /api/no-requests/viewer/statistics` route (mounted before `/:id`)
+
+**Frontend**
+- [x] `Statistics` types + `viewerNOService.getStatistics()`
+- [x] `ViewerStatisticsPage` at `/viewer/statistics` — 3 sections (horizontal bar charts via Recharts + detail table for processing time + color-coded rate legend)
+- [x] Nav item "Statistiques" + route title in ViewerLayout
+- [x] Route in App.tsx
 
 ### 8. Export (Backend)
 - [x] CSV export with filters
@@ -158,18 +180,41 @@ Target: React 19 + Express + PostgreSQL + Tailwind CSS, Docker Compose deploymen
 - [x] Bug fix: change-password modal reappeared after successful change
 
 ### 10. File Upload Improvements
-- [ ] Download endpoint for uploaded files
-- [ ] Delete individual documents from a NO
+- [x] Download endpoint for uploaded files — auth'd `GET /api/no-requests/:id/documents/:filename` (ownership check for submitters, read access for viewers/admins, `Content-Disposition: attachment`, path-traversal guard, cross-NO access prevented)
+- [x] Delete individual documents from a NO — `DELETE /api/no-requests/:id/documents/:filename` (submitter-only, own NO, editable-state check, removes from DB array + deletes file from disk)
+- [x] Orphan cleanup: `deleteNORequest` now deletes the NO's files from disk before the DB row
+- [x] Removed public static serving of `/api/uploads` (was unauthenticated + enumerable)
+- [x] Frontend: per-document download + delete buttons in NORequestFormPage (confirm dialog, loading state, error display)
+
+**Backend files**
+- `middleware/upload.ts` — added `deleteFilesFromDisk()` helper (idempotent, logs non-ENOENT errors)
+- `controllers/no-request.controller.ts` — `downloadDocument`, `deleteDocument` controllers; orphan cleanup in `deleteNORequest`; `safeFilenameFromParam` path-traversal guard
+- `routes/no-request.documents.routes.ts` — new router (download = any auth role; delete = submitter only), mounted BEFORE the submitter router to avoid `/:id` capturing `/documents`
+- `index.ts` — removed `express.static('/api/uploads')`, mounted document routes
+
+**Frontend files**
+- `services/no-request.service.ts` — `getDocumentDownloadURL()`, `deleteDocument()`
+- `pages/NORequestFormPage.tsx` — replaced `/api/uploads/` links with auth'd download URLs; added per-doc delete button + confirm + loading state + error display
 
 ### 11. Data Migration
 - [ ] Export SQLite data from original MVP
 - [ ] Import into PostgreSQL (entities + no_requests)
 
 ### 12. Polish
-- [ ] Loading states / skeletons on all pages
-- [ ] Error boundaries
-- [ ] Accessibility (ARIA, keyboard nav)
+- [ ] ~~Loading states / skeletons on all pages~~ — skipped (data loads in ms; skeletons would flash)
+- [x] Error boundaries — top-level `<ErrorBoundary>` wraps the router in `App.tsx`; fallback UI with reload button + dev-only error details
+- [ ] ~~Accessibility (ARIA, keyboard nav)~~ — skipped (not in scope); existing partial a11y in AppLayout/LoginPage kept as-is
 - [ ] Favicon
 - [ ] Production hardening (env vars, no dev secrets in compose)
-- [ ] Auto-generate reference numbers per entity
-- [ ] Auto-fill submitter info from user profile
+- [ ] Auto-generate reference numbers per entity — blocked by #4
+- [ ] Auto-fill submitter info from user profile — blocked (needs `full_name` column on users)
+
+**Per-item status assessment:**
+
+- **Loading states / skeletons:** Partial. Spinner exists on dashboard + statistics + login. NO list pages show skeleton-ish states. But not consistent across all pages, and no real skeleton components (just spinners). Needs: a reusable Skeleton component, apply to UserManagementPage, ViewerNOsPage table, form fetch states.
+- **Error boundaries:** NOT done. Zero error boundary components in the app. A runtime error in any page crashes the whole app white-screen. Needs: a top-level `<ErrorBoundary>` wrapper in `App.tsx` + a fallback UI.
+- **Accessibility (ARIA, keyboard nav):** Partial. AppLayout has `aria-label`/`aria-current` on nav + buttons. But: no skip-to-content link, no focus-trap on modals (ChangePasswordModal), no visible focus rings on custom buttons (relies on browser default), color contrast unverified, form inputs lack `id`/`aria-describedby` for screen readers.
+- **Favicon:** NOT done. `frontend/public/` has no favicon file (only the default Vite `vite.svg`). `index.html` likely references a non-existent favicon.
+- **Production hardening:** NOT done. `docker-compose.yml` has hardcoded dev secrets: `POSTGRES_PASSWORD: ricowas_dev_2024`, `JWT_SECRET: ricowas-jwt-access-secret-do-not-use-in-production-32ch`, `JWT_REFRESH_SECRET: ...`. Should come from `.env` file / env vars.
+- **Auto-generate reference numbers per entity:** NOT done. Currently `reference_no` is a free-text required field in the form (submitter types it manually). The schema has no entity table yet (#4 not done), so this can't be fully implemented until entities exist. Could do a partial version (timestamp-based) but the real intent is per-entity sequential numbering (e.g. `OSS-001`, `OSS-002`).
+- **Auto-fill submitter info from user profile:** NOT done. The NO form's `submitter_name` field is empty on create — submitter must type it every time. The user profile has email (and for submitters, entity_code + country), but NO `submitter_name` field exists on the user. Needs: either add a `full_name` column to users, or derive from email.

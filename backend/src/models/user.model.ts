@@ -1,4 +1,4 @@
-import { query, queryOne } from '../config/database.js';
+import { query, queryOne, pool } from '../config/database.js';
 import type { User, UserWithHash, UserRole } from '../types/user.js';
 
 export class UserModel {
@@ -10,6 +10,17 @@ export class UserModel {
        FROM users
        WHERE email = $1 AND is_active = true`,
       [email],
+    );
+  }
+
+  /** Find a user by ID, including password_hash (use ONLY for auth checks like change-password). */
+  static async findByIdWithHash(id: number): Promise<UserWithHash | null> {
+    return queryOne<UserWithHash>(
+      `SELECT id, email, password_hash, role, entity_code, country,
+              must_change_password, is_active, created_at, last_login
+       FROM users
+       WHERE id = $1`,
+      [id],
     );
   }
 
@@ -76,19 +87,32 @@ export class UserModel {
     await query('UPDATE users SET is_active = false WHERE id = $1', [id]);
   }
 
-  /** Permanently delete a user. Returns false if user has linked NO requests. */
+  /** Permanently delete a user. Returns false if user has linked NO requests. Transactional. */
   static async permanentDelete(id: number): Promise<boolean> {
-    // Check for linked NO requests first
-    const rows = await query<{ count: string }>(
-      'SELECT COUNT(*) as count FROM no_requests WHERE submitter_user_id = $1',
-      [id],
-    );
-    if (parseInt(rows[0].count, 10) > 0) {
-      return false;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const result = await client.query<{ count: string }>(
+        'SELECT COUNT(*) as count FROM no_requests WHERE submitter_user_id = $1',
+        [id],
+      );
+      if (parseInt(result.rows[0].count, 10) > 0) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+
+      await client.query('DELETE FROM user_refresh_tokens WHERE user_id = $1', [id]);
+      await client.query('DELETE FROM users WHERE id = $1', [id]);
+
+      await client.query('COMMIT');
+      return true;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
-    await query('DELETE FROM user_refresh_tokens WHERE user_id = $1', [id]);
-    await query('DELETE FROM users WHERE id = $1', [id]);
-    return true;
   }
 
   /** Count admins. */

@@ -50,4 +50,28 @@ export const noRequestService = {
     const res = await api.get<NOStatusCounts>('/no-requests/status-counts');
     return res.data;
   },
+
+  /**
+   * Build the authenticated download URL for a document.
+   * The backend download endpoint reads the accessToken cookie, so a plain
+   * <a href> works for same-origin downloads in the browser.
+   * Pass the NO id + the relative path stored in `documents[]`
+   * (e.g. "no-documents/1718000000-my_doc.pdf" → filename "1718000000-my_doc.pdf").
+   */
+  getDocumentDownloadURL(noRequestId: number, relativePath: string): string {
+    const filename = relativePath.split('/').pop() ?? relativePath;
+    return `/api/no-requests/${noRequestId}/documents/${encodeURIComponent(filename)}`;
+  },
+
+  /**
+   * Delete a single document from a NO request.
+   * Returns the updated NO (with the documents array minus the deleted one).
+   */
+  async deleteDocument(noRequestId: number, relativePath: string): Promise<NORequest> {
+    const filename = relativePath.split('/').pop() ?? relativePath;
+    const res = await api.delete<{ success: boolean; no_request: NORequest }>(
+      `/no-requests/${noRequestId}/documents/${encodeURIComponent(filename)}`,
+    );
+    return res.data.no_request;
+  },
 };

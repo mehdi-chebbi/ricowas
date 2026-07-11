@@ -1,13 +1,13 @@
 import { Router } from 'express';
 import * as noCtrl from '../controllers/no-request.controller.js';
-import { requireAuth, requireSubmitter } from '../middleware/auth.js';
+import { requireAuth, requireSubmitter, requirePasswordChanged } from '../middleware/auth.js';
 import { uploadMiddleware } from '../middleware/upload.js';
 import { validateFormData } from '../middleware/validate.js';
 
 const router = Router();
 
-// All NO request routes require authentication + submitter role
-router.use(requireAuth, requireSubmitter);
+// All NO request routes require authentication + (password changed) + submitter role
+router.use(requireAuth, requirePasswordChanged, requireSubmitter);
 
 /** GET /api/no-requests — list submitter's own NOs (paginated, filterable) */
 router.get('/', noCtrl.listNORequests);

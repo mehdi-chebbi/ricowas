@@ -1,19 +1,22 @@
 import { Router } from 'express';
 import * as viewerCtrl from '../controllers/no-request.viewer.controller.js';
-import { requireAuth, requireViewer } from '../middleware/auth.js';
+import { requireAuth, requireViewer, requirePasswordChanged } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { z } from 'zod';
 
 const router = Router();
 
-// All viewer NO routes require authentication + viewer (or admin) role
-router.use(requireAuth, requireViewer);
+// All viewer NO routes require authentication + (password changed) + viewer (or admin) role
+router.use(requireAuth, requirePasswordChanged, requireViewer);
 
 /** GET /api/no-requests/viewer — list all NOs (paginated, filterable, sortable) */
 router.get('/', viewerCtrl.listAllNOs);
 
 /** GET /api/no-requests/viewer/stats — dashboard statistics */
 router.get('/stats', viewerCtrl.getStats);
+
+/** GET /api/no-requests/viewer/statistics — process/efficiency metrics */
+router.get('/statistics', viewerCtrl.getStatistics);
 
 /** GET /api/no-requests/viewer/filters — entity codes & countries for dropdowns */
 router.get('/filters', viewerCtrl.getFilterOptions);

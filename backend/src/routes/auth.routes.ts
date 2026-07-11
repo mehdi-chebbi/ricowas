@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import * as authCtrl from '../controllers/auth.controller.js';
-import { requireAuth, requireAdmin } from '../middleware/auth.js';
+import { requireAuth, requireAdmin, requirePasswordChanged } from '../middleware/auth.js';
 import { loginLimiter } from '../middleware/rateLimiter.js';
 import { validateBody } from '../middleware/validate.js';
 
@@ -33,12 +33,13 @@ router.post(
 // ─── Admin: User Management ──────────────────────────────────────────────────
 
 /** GET /api/auth/users */
-router.get('/users', requireAuth, requireAdmin, authCtrl.listUsers);
+router.get('/users', requireAuth, requirePasswordChanged, requireAdmin, authCtrl.listUsers);
 
 /** POST /api/auth/users */
 router.post(
   '/users',
   requireAuth,
+  requirePasswordChanged,
   requireAdmin,
   validateBody(authCtrl.createUserSchema),
   authCtrl.createUser,
@@ -48,6 +49,7 @@ router.post(
 router.put(
   '/users/:uid/role',
   requireAuth,
+  requirePasswordChanged,
   requireAdmin,
   validateBody(authCtrl.updateUserRoleSchema),
   authCtrl.updateUserRole,
@@ -57,15 +59,16 @@ router.put(
 router.post(
   '/users/:uid/reset-password',
   requireAuth,
+  requirePasswordChanged,
   requireAdmin,
   validateBody(authCtrl.resetPasswordSchema),
   authCtrl.resetUserPassword,
 );
 
 /** DELETE /api/auth/users/:uid — deactivate */
-router.delete('/users/:uid', requireAuth, requireAdmin, authCtrl.deleteUser);
+router.delete('/users/:uid', requireAuth, requirePasswordChanged, requireAdmin, authCtrl.deleteUser);
 
 /** DELETE /api/auth/users/:uid/permanent — permanently remove from DB */
-router.delete('/users/:uid/permanent', requireAuth, requireAdmin, authCtrl.permanentDeleteUser);
+router.delete('/users/:uid/permanent', requireAuth, requirePasswordChanged, requireAdmin, authCtrl.permanentDeleteUser);
 
 export default router;

@@ -51,6 +51,7 @@ export async function initializeSchema(): Promise<void> {
       must_change_password BOOLEAN NOT NULL DEFAULT true,
       is_active           BOOLEAN NOT NULL DEFAULT true,
       created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       last_login          TIMESTAMPTZ
     );
 
@@ -90,5 +91,35 @@ export async function initializeSchema(): Promise<void> {
       ON no_requests(status);
     CREATE INDEX IF NOT EXISTS idx_no_requests_reference
       ON no_requests(reference_no);
+
+    -- ─── Status history (audit trail + enables resubmission-rate stats) ──────
+    CREATE TABLE IF NOT EXISTS no_request_status_history (
+      id                  SERIAL PRIMARY KEY,
+      no_request_id       INTEGER NOT NULL REFERENCES no_requests(id) ON DELETE CASCADE,
+      from_status         TEXT NOT NULL,
+      to_status           TEXT NOT NULL,
+      changed_by_user_id  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      comment             TEXT,
+      created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_status_history_request
+      ON no_request_status_history(no_request_id);
+    CREATE INDEX IF NOT EXISTS idx_status_history_to_status
+      ON no_request_status_history(to_status);
+
+    -- ─── users.updated_at trigger (auto-maintained on UPDATE) ───────────────
+    -- Function is idempotent (CREATE OR REPLACE); trigger is DROP+CREATE.
+    CREATE OR REPLACE FUNCTION set_updated_at() RETURNS TRIGGER AS $$
+    BEGIN
+      NEW.updated_at = NOW();
+      RETURN NEW;
+    END;
+    $$ LANGUAGE plpgsql;
+
+    DROP TRIGGER IF EXISTS users_set_updated_at ON users;
+    CREATE TRIGGER users_set_updated_at
+      BEFORE UPDATE ON users
+      FOR EACH ROW EXECUTE FUNCTION set_updated_at();
   `);
 }

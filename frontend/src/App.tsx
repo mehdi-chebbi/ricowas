@@ -2,6 +2,7 @@ import { type FC } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from './store/auth.store';
 import ProtectedRoute from './components/ProtectedRoute';
+import ErrorBoundary from './components/ErrorBoundary';
 import LoginPage from './pages/LoginPage';
 import DashboardPage from './pages/DashboardPage';
 import SubmitterNOsPage from './pages/SubmitterNOsPage';
@@ -10,6 +11,7 @@ import UserManagementPage from './pages/admin/UserManagementPage';
 import ViewerDashboardPage from './pages/viewer/ViewerDashboardPage';
 import ViewerNOsPage from './pages/viewer/ViewerNOsPage';
 import ViewerExportPage from './pages/viewer/ViewerExportPage';
+import ViewerStatisticsPage from './pages/viewer/ViewerStatisticsPage';
 
 const App: FC = () => {
   const { user, isInitialized } = useAuthStore();
@@ -17,8 +19,9 @@ const App: FC = () => {
   if (!isInitialized) return null;
 
   return (
-    <BrowserRouter>
-      <Routes>
+    <ErrorBoundary>
+      <BrowserRouter>
+        <Routes>
         {/* Public */}
         <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
 
@@ -37,12 +40,14 @@ const App: FC = () => {
         {/* Viewer */}
         <Route path="/viewer" element={<ProtectedRoute requireRole="viewer"><ViewerDashboardPage /></ProtectedRoute>} />
         <Route path="/viewer/nos" element={<ProtectedRoute requireRole="viewer"><ViewerNOsPage /></ProtectedRoute>} />
+        <Route path="/viewer/statistics" element={<ProtectedRoute requireRole="viewer"><ViewerStatisticsPage /></ProtectedRoute>} />
         <Route path="/viewer/export" element={<ProtectedRoute requireRole="viewer"><ViewerExportPage /></ProtectedRoute>} />
 
         {/* Catch-all */}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </BrowserRouter>
+      </BrowserRouter>
+    </ErrorBoundary>
   );
 };
 

@@ -33,6 +33,34 @@ export interface UpdateStatusData {
   comment?: string;
 }
 
+// ─── Statistics ──────────────────────────────────────────────────────────────
+
+export interface ProcessingTimeByEntity {
+  entity_code: string;
+  avg_days: number;
+  min_days: number;
+  max_days: number;
+  count: number;
+}
+
+export interface ResubmissionRate {
+  entity_code: string;
+  total: number;
+  resubmitted: number;
+  rate: number;
+}
+
+export interface ActivityKeyword {
+  keyword: string;
+  count: number;
+}
+
+export interface Statistics {
+  processingTimeByEntity: ProcessingTimeByEntity[];
+  resubmissionRates: ResubmissionRate[];
+  activityBreakdown: ActivityKeyword[];
+}
+
 // ─── Service ────────────────────────────────────────────────────────────────
 
 export const viewerNOService = {
@@ -57,6 +85,12 @@ export const viewerNOService = {
   /** Get dashboard statistics. */
   async getStats(): Promise<ViewerStats> {
     const res = await api.get<ViewerStats>('/no-requests/viewer/stats');
+    return res.data;
+  },
+
+  /** Get process/efficiency statistics. */
+  async getStatistics(): Promise<Statistics> {
+    const res = await api.get<Statistics>('/no-requests/viewer/statistics');
     return res.data;
   },
 

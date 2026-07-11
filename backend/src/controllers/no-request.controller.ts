@@ -1,7 +1,8 @@
 import { z } from 'zod';
+import path from 'path';
 import type { Request, Response, NextFunction } from 'express';
 import { NORequestModel } from '../models/no-request.model.js';
-import { getRelativeFilePath } from '../middleware/upload.js';
+import { getRelativeFilePath, getAbsoluteFilePath, deleteFilesFromDisk } from '../middleware/upload.js';
 import type { NOStatus } from '../types/no-request.js';
 
 // ─── Validation Schemas ──────────────────────────────────────────────────────
@@ -313,6 +314,13 @@ export async function deleteNORequest(req: Request, res: Response, next: NextFun
       return;
     }
 
+    // Clean up uploaded files from disk BEFORE deleting the DB row (so we still
+    // have the document paths to resolve). Best-effort: DB delete proceeds even
+    // if file removal fails.
+    if (existing.documents && existing.documents.length > 0) {
+      deleteFilesFromDisk(existing.documents);
+    }
+
     await NORequestModel.delete(id);
     res.json({ success: true });
   } catch (err) {
@@ -334,6 +342,147 @@ export async function getStatusCounts(req: Request, res: Response, next: NextFun
     }
 
     res.json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+// ─── Document endpoints (download + delete) ─────────────────────────────────
+
+/**
+ * Extract the filename segment from a relative document path like
+ * "no-documents/1718000000-my_doc.pdf" → "1718000000-my_doc.pdf".
+ * Guards against path traversal (rejects anything containing ".." or "/").
+ */
+function safeFilenameFromParam(filenameParam: string): string | null {
+  if (!filenameParam || filenameParam.includes('..') || filenameParam.includes('/') || filenameParam.includes('\\')) {
+    return null;
+  }
+  return filenameParam;
+}
+
+/** Reconstruct the relative path stored in the DB from a bare filename. */
+function relativePathFor(filename: string): string {
+  return `no-documents/${filename}`;
+}
+
+/**
+ * GET /api/no-requests/:id/documents/:filename — download a document.
+ * - Auth required.
+ * - Submitter: can only download their own NO's documents.
+ * - Viewer/Admin: can download any NO's documents (read access to all).
+ * - Sets Content-Disposition: attachment to force download with a clean filename.
+ */
+export async function downloadDocument(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.user) {
+      res.status(401).json({ error: 'Non authentifié' });
+      return;
+    }
+
+    const id = parseInt(String(req.params.id), 10);
+    if (isNaN(id)) {
+      res.status(400).json({ error: 'ID invalide' });
+      return;
+    }
+
+    const filename = safeFilenameFromParam(String(req.params.filename));
+    if (!filename) {
+      res.status(400).json({ error: 'Nom de fichier invalide' });
+      return;
+    }
+
+    const noRequest = await NORequestModel.findById(id);
+    if (!noRequest) {
+      res.status(404).json({ error: 'Demande non trouvée' });
+      return;
+    }
+
+    // Ownership check: submitters can only access their own NO's documents.
+    if (req.user.role === 'submitter' && noRequest.submitter_user_id !== req.user.userId) {
+      res.status(403).json({ error: 'Accès refusé' });
+      return;
+    }
+
+    // Verify the document actually belongs to this NO (prevents cross-NO access
+    // by guessing filenames).
+    const expectedRel = relativePathFor(filename);
+    if (!noRequest.documents || !noRequest.documents.includes(expectedRel)) {
+      res.status(404).json({ error: 'Document non trouvé' });
+      return;
+    }
+
+    const absPath = getAbsoluteFilePath(expectedRel);
+
+    // Force download with a clean filename. Strip the leading timestamp prefix
+    // ("1718000000-") for a friendlier download name.
+    const displayName = filename.replace(/^\d+-/, '');
+    res.download(absPath, displayName, (err) => {
+      if (err) {
+        // Headers may already be sent — only send JSON if not.
+        if (!res.headersSent) {
+          res.status(404).json({ error: 'Fichier introuvable sur le disque' });
+        }
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+/**
+ * DELETE /api/no-requests/:id/documents/:filename — delete a document.
+ * - Auth + ownership required (submitter only, own NO).
+ * - Only allowed in editable states (pending, resubmission_required).
+ * - Removes the path from the documents array AND deletes the file from disk.
+ */
+export async function deleteDocument(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.user) {
+      res.status(401).json({ error: 'Non authentifié' });
+      return;
+    }
+
+    const id = parseInt(String(req.params.id), 10);
+    if (isNaN(id)) {
+      res.status(400).json({ error: 'ID invalide' });
+      return;
+    }
+
+    const filename = safeFilenameFromParam(String(req.params.filename));
+    if (!filename) {
+      res.status(400).json({ error: 'Nom de fichier invalide' });
+      return;
+    }
+
+    // Ownership check (submitters can only touch their own NO).
+    const existing = await NORequestModel.findByIdAndUser(id, req.user.userId);
+    if (!existing) {
+      res.status(404).json({ error: 'Demande non trouvée' });
+      return;
+    }
+
+    // Editability check (same as update flow).
+    if (!EDITABLE_STATUSES.has(existing.status)) {
+      res.status(403).json({
+        error: `Impossible de modifier une demande avec le statut "${STATUS_LABELS[existing.status as NOStatus] || existing.status}"`,
+      });
+      return;
+    }
+
+    const expectedRel = relativePathFor(filename);
+    if (!existing.documents || !existing.documents.includes(expectedRel)) {
+      res.status(404).json({ error: 'Document non trouvé' });
+      return;
+    }
+
+    // 1. Remove from DB array. 2. Delete file from disk (best-effort).
+    await NORequestModel.removeDocuments(id, [expectedRel]);
+    deleteFilesFromDisk([expectedRel]);
+
+    // Return the updated NO so the frontend can refresh its document list.
+    const updated = await NORequestModel.findById(id);
+    res.json({ success: true, no_request: updated });
   } catch (err) {
     next(err);
   }

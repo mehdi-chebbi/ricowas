@@ -66,3 +66,25 @@ export function getRelativeFilePath(filename: string): string {
 export function getAbsoluteFilePath(relativePath: string): string {
   return path.resolve(process.cwd(), 'uploads', relativePath);
 }
+
+/**
+ * Delete one or more files from disk by their relative paths.
+ * Missing files are silently ignored (idempotent). Returns the count of files
+ * actually removed (best-effort, for logging only).
+ */
+export function deleteFilesFromDisk(relativePaths: string[]): number {
+  let removed = 0;
+  for (const rel of relativePaths) {
+    const abs = getAbsoluteFilePath(rel);
+    try {
+      fs.unlinkSync(abs);
+      removed++;
+    } catch (err) {
+      // File already gone, or permission issue — log and continue.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        console.error(`Failed to delete file ${abs}:`, err);
+      }
+    }
+  }
+  return removed;
+}

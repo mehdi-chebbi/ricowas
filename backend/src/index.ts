@@ -2,14 +2,15 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
-import path from 'path';
 import { apiLimiter } from './middleware/rateLimiter.js';
 import authRoutes from './routes/auth.routes.js';
 import noRequestRoutes from './routes/no-request.routes.js';
 import noRequestViewerRoutes from './routes/no-request.viewer.routes.js';
+import noRequestDocumentRoutes from './routes/no-request.documents.routes.js';
 import { errorHandler, notFound } from './controllers/error.controller.js';
 import { env, isDev } from './config/env.js';
 import { initializeSchema } from './config/database.js';
+import { UserModel } from './models/user.model.js';
 
 const app = express();
 
@@ -33,14 +34,17 @@ app.use(apiLimiter);
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser()); // JWTs are already cryptographically signed; no need for cookie signing
 
-// ─── Static: serve uploaded files ─────────────────────────────────────────────
-const uploadsDir = path.resolve(process.cwd(), 'uploads');
-app.use('/api/uploads', express.static(uploadsDir));
+// NOTE: uploaded files are served via an auth'd download endpoint
+// (GET /api/no-requests/:id/documents/:filename) — not via public static
+// serving. This prevents unauthenticated access and cross-NO enumeration.
 
 // ─── API Routes ───────────────────────────────────────────────────────────────
 app.use('/api/auth', authRoutes);
 // Viewer routes MUST be mounted before submitter routes to avoid /:id catching "viewer"
 app.use('/api/no-requests/viewer', noRequestViewerRoutes);
+// Document routes (download/delete) MUST be mounted before the submitter router
+// so that "/:id/documents/:filename" isn't captured as "/:id".
+app.use('/api/no-requests', noRequestDocumentRoutes);
 app.use('/api/no-requests', noRequestRoutes);
 
 // ─── Health Check ─────────────────────────────────────────────────────────────
@@ -57,6 +61,16 @@ async function start() {
   console.log('[1/2] Initializing database schema...');
   await initializeSchema();
   console.log('  Tables ready.');
+
+  // Periodically purge expired refresh tokens (every hour). The cleanup method
+  // is a cheap DELETE ... WHERE expires_at < NOW() so running it on a timer is
+  // enough; no per-request overhead.
+  const TOKEN_CLEANUP_INTERVAL_MS = 60 * 60 * 1000;
+  setInterval(() => {
+    UserModel.cleanupExpiredTokens().catch((err) => {
+      console.error('Refresh-token cleanup failed:', err);
+    });
+  }, TOKEN_CLEANUP_INTERVAL_MS);
 
   app.listen(env.PORT, () => {
     console.log(`\n  RICOWAS NO Tracker API`);

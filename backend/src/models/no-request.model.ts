@@ -1,4 +1,4 @@
-import { query, queryOne } from '../config/database.js';
+import { query, queryOne, pool } from '../config/database.js';
 import type { NORequest, NOStatus } from '../types/no-request.js';
 
 export class NORequestModel {
@@ -290,15 +290,17 @@ export class NORequestModel {
   }> {
     const [totalBudgetResult, byStatus, byEntity, byMonth] = await Promise.all([
       query<{ total: string | null }>('SELECT SUM(budget_demanded) as total FROM no_requests'),
-      query(`SELECT status, COUNT(*) as count FROM no_requests GROUP BY status ORDER BY status`),
-      query(
+      query<{ status: string; count: string }>(
+        `SELECT status, COUNT(*) as count FROM no_requests GROUP BY status ORDER BY status`,
+      ),
+      query<{ entity_code: string; count: string; total_budget: string | null }>(
         `SELECT u.entity_code, COUNT(*) as count, SUM(nr.budget_demanded) as total_budget
          FROM no_requests nr
          LEFT JOIN users u ON u.id = nr.submitter_user_id
          GROUP BY u.entity_code
          ORDER BY count DESC`,
       ),
-      query(
+      query<{ month: string; count: string }>(
         `SELECT TO_CHAR(date_of_submission, 'YYYY-MM') as month, COUNT(*) as count
          FROM no_requests
          GROUP BY month
@@ -413,4 +415,203 @@ export class NORequestModel {
       params,
     );
   }
+
+  // ─── Status History ───────────────────────────────────────────────────────
+
+  /**
+   * Update a NO's status AND write a history row, atomically (transactional).
+   * Replaces the non-transactional `updateStatus` for the viewer status-change
+   * flow so the audit trail never diverges from the actual status.
+   */
+  static async updateStatusWithHistory(
+    id: number,
+    fromStatus: NOStatus,
+    toStatus: NOStatus,
+    changedByUserId: number,
+    dateOfApprobation?: string | null,
+    comment?: string | null,
+  ): Promise<NORequest | null> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      const setClauses: string[] = ['status = $1', 'updated_at = NOW()'];
+      const params: unknown[] = [toStatus];
+      let paramIndex = 2;
+
+      if (dateOfApprobation !== undefined) {
+        setClauses.push(`date_of_approbation = $${paramIndex++}`);
+        params.push(dateOfApprobation);
+      }
+      if (comment !== undefined) {
+        setClauses.push(`comments = $${paramIndex++}`);
+        params.push(comment);
+      }
+
+      params.push(id);
+      const result = await client.query<NORequest>(
+        `UPDATE no_requests SET ${setClauses.join(', ')} WHERE id = $${paramIndex} RETURNING *`,
+        params,
+      );
+      const updated = result.rows[0] ?? null;
+
+      if (updated) {
+        await client.query(
+          `INSERT INTO no_request_status_history (no_request_id, from_status, to_status, changed_by_user_id, comment)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [id, fromStatus, toStatus, changedByUserId, comment ?? null],
+        );
+      }
+
+      await client.query('COMMIT');
+      return updated;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // ─── Statistics ───────────────────────────────────────────────────────────
+
+  /**
+   * Get process/efficiency statistics:
+   * 1. Processing time by entity (avg/min/max days to approve, approved-only)
+   * 2. Resubmission rate by entity (% of NOs that ever hit resubmission_required)
+   * 3. Activity breakdown (top keywords from the free-text activities field)
+   */
+  static async getStatistics(): Promise<{
+    processingTimeByEntity: Array<{
+      entity_code: string;
+      avg_days: number;
+      min_days: number;
+      max_days: number;
+      count: number;
+    }>;
+    resubmissionRates: Array<{
+      entity_code: string;
+      total: number;
+      resubmitted: number;
+      rate: number;
+    }>;
+    activityBreakdown: Array<{ keyword: string; count: number }>;
+  }> {
+    // 1. Processing time (date_of_approbation - date_of_submission, in days).
+    //    Postgres: date - date → integer. AVG → numeric, so cast to float.
+    const processing = await query<{
+      entity_code: string;
+      avg_days: string;
+      min_days: string;
+      max_days: string;
+      count: string;
+    }>(
+      `SELECT
+         COALESCE(u.entity_code, 'Non assigné') AS entity_code,
+         AVG(nr.date_of_approbation - nr.date_of_submission)::float AS avg_days,
+         MIN(nr.date_of_approbation - nr.date_of_submission) AS min_days,
+         MAX(nr.date_of_approbation - nr.date_of_submission) AS max_days,
+         COUNT(*)::int AS count
+       FROM no_requests nr
+       LEFT JOIN users u ON u.id = nr.submitter_user_id
+       WHERE nr.status = 'approved' AND nr.date_of_approbation IS NOT NULL
+       GROUP BY u.entity_code
+       ORDER BY avg_days DESC`,
+    );
+
+    // 2. Resubmission rates — need both totals and how many hit resubmission.
+    const totals = await query<{ entity_code: string; total: string }>(
+      `SELECT
+         COALESCE(u.entity_code, 'Non assigné') AS entity_code,
+         COUNT(*)::int AS total
+       FROM no_requests nr
+       LEFT JOIN users u ON u.id = nr.submitter_user_id
+       GROUP BY u.entity_code`,
+    );
+
+    const resubmitted = await query<{ entity_code: string; resubmitted: string }>(
+      `SELECT
+         COALESCE(u.entity_code, 'Non assigné') AS entity_code,
+         COUNT(DISTINCT nr.id)::int AS resubmitted
+       FROM no_requests nr
+       JOIN no_request_status_history h ON h.no_request_id = nr.id
+       LEFT JOIN users u ON u.id = nr.submitter_user_id
+       WHERE h.to_status = 'resubmission_required'
+       GROUP BY u.entity_code`,
+    );
+
+    const resubmittedMap = new Map<string, number>();
+    for (const r of resubmitted) {
+      resubmittedMap.set(r.entity_code, parseInt(r.resubmitted, 10));
+    }
+
+    const resubmissionRates = totals.map((t) => {
+      const total = parseInt(t.total, 10);
+      const resub = resubmittedMap.get(t.entity_code) ?? 0;
+      return {
+        entity_code: t.entity_code,
+        total,
+        resubmitted: resub,
+        rate: total > 0 ? Math.round((resub / total) * 1000) / 10 : 0, // 1 decimal
+      };
+    }).sort((a, b) => b.rate - a.rate);
+
+    // 3. Activity breakdown — word frequency over the free-text activities field.
+    const activityRows = await query<{ activities: string | null }>(
+      `SELECT activities FROM no_requests WHERE activities IS NOT NULL AND activities != ''`,
+    );
+    const activityBreakdown = extractTopKeywords(
+      activityRows.map((r) => r.activities ?? ''),
+      15,
+    );
+
+    return {
+      processingTimeByEntity: processing.map((p) => ({
+        entity_code: p.entity_code,
+        avg_days: Math.round(parseFloat(p.avg_days ?? '0') * 10) / 10,
+        min_days: parseInt(p.min_days ?? '0', 10),
+        max_days: parseInt(p.max_days ?? '0', 10),
+        count: parseInt(p.count, 10),
+      })),
+      resubmissionRates,
+      activityBreakdown,
+    };
+  }
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+const STOPWORDS = new Set([
+  // French
+  'le', 'la', 'les', 'un', 'une', 'des', 'de', 'du', 'et', 'ou', 'mais', 'donc',
+  'or', 'ni', 'car', 'que', 'qui', 'quoi', 'dont', 'où', 'pour', 'par', 'avec',
+  'sans', 'sous', 'sur', 'dans', 'entre', 'vers', 'chez', 'ce', 'cette', 'ces',
+  'son', 'sa', 'ses', 'leur', 'leurs', 'notre', 'nos', 'votre', 'vos', 'mon',
+  'ma', 'mes', 'tout', 'tous', 'toute', 'toutes', 'plus', 'moins', 'très',
+  'ainsi', 'puis', 'aussi', 'comme', 'selon', 'afin', 'via', 'est', 'sont',
+  'aux', 'au', 'à', 'en', 'y', 'ne', 'pas', 'non', 'oui', 'the', 'and', 'for',
+  // English (in case of mixed content)
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was', 'were',
+  'has', 'have', 'will', 'would', 'could', 'should', 'not', 'but', 'they',
+  'their', 'them', 'these', 'those', 'into', 'onto', 'over', 'under', 'such',
+]);
+
+/**
+ * Extract top-N keywords from a set of free-text strings.
+ * Splits on non-letter characters, lowercases, filters stopwords + short words.
+ */
+function extractTopKeywords(texts: string[], limit: number): Array<{ keyword: string; count: number }> {
+  const counts = new Map<string, number>();
+  for (const text of texts) {
+    const tokens = text.toLowerCase().split(/[^a-zà-ÿ]+/i);
+    for (const token of tokens) {
+      if (token.length < 4) continue;
+      if (STOPWORDS.has(token)) continue;
+      counts.set(token, (counts.get(token) ?? 0) + 1);
+    }
+  }
+  return Array.from(counts.entries())
+    .map(([keyword, count]) => ({ keyword, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, limit);
 }

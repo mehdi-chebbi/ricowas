@@ -181,14 +181,26 @@ export async function updateNOStatus(req: Request, res: Response, next: NextFunc
       }
     }
 
-    const updated = await NORequestModel.updateStatus(
+    const updated = await NORequestModel.updateStatusWithHistory(
       id,
+      existing.status as NOStatus,
       status as NOStatus,
+      req.user!.userId,
       status === 'approved' ? date_of_approbation : (date_of_approbation === '' ? null : date_of_approbation),
       comment !== undefined ? (comment === '' ? null : comment) : undefined,
     );
 
     res.json(updated);
+  } catch (err) {
+    next(err);
+  }
+}
+
+/** GET /api/no-requests/viewer/statistics — process/efficiency metrics */
+export async function getStatistics(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const stats = await NORequestModel.getStatistics();
+    res.json(stats);
   } catch (err) {
     next(err);
   }

@@ -2,6 +2,7 @@ import jwt, { type SignOptions } from 'jsonwebtoken';
 import { env } from '../config/env.js';
 import type { Request, Response, NextFunction } from 'express';
 import type { UserRole } from '../types/user.js';
+import { UserModel } from '../models/user.model.js';
 
 export interface JwtPayload {
   userId: number;
@@ -40,17 +41,6 @@ export function generateRefreshToken(userId: number, email: string, role: UserRo
     env.JWT_REFRESH_SECRET,
     { expiresIn: env.JWT_REFRESH_EXPIRES_IN } as SignOptions,
   );
-}
-
-/**
- * Decode token without verification (for extracting payload before DB check).
- */
-export function decodeToken(token: string): JwtPayload | null {
-  try {
-    return jwt.decode(token) as JwtPayload;
-  } catch {
-    return null;
-  }
 }
 
 // ─── Extend Express Request ──────────────────────────────────────────────────
@@ -138,4 +128,38 @@ export function requireViewer(req: Request, res: Response, next: NextFunction): 
   }
 
   next();
+}
+
+/**
+ * Middleware: require the authenticated user to NOT have a pending forced
+ * password change. Fetches the live DB value (the JWT does not carry it, so
+ * an admin-reset password is enforced even with a still-valid access token).
+ * Must be placed AFTER requireAuth. Skip on /me, /change-password, /logout,
+ * /refresh, /login so the user can actually perform the change.
+ */
+export async function requirePasswordChanged(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    if (!req.user) {
+      res.status(401).json({ error: 'Non authentifié' });
+      return;
+    }
+
+    const user = await UserModel.findById(req.user.userId);
+    if (!user || !user.is_active) {
+      res.status(401).json({ error: 'Utilisateur introuvable ou désactivé' });
+      return;
+    }
+
+    if (user.must_change_password) {
+      res.status(403).json({
+        error: 'Vous devez changer votre mot de passe',
+        code: 'MUST_CHANGE_PASSWORD',
+      });
+      return;
+    }
+
+    next();
+  } catch (err) {
+    next(err);
+  }
 }
