@@ -184,8 +184,8 @@ const AppLayout: FC<AppLayoutProps> = ({ navItems, roleLabel, routeTitles = [], 
         {/* User section */}
         <div className="p-3 border-t border-slate-100">
           <div className="px-3 py-2 mb-1 min-w-0">
-            <p className="text-xs font-medium text-slate-700 truncate">{user?.email}</p>
-            <p className="text-[10px] text-slate-400 uppercase tracking-wider">{roleLabelFinal}</p>
+            <p className="text-xs font-medium text-slate-700 truncate">{user?.name || user?.email}</p>
+            <p className="text-[10px] text-slate-400 truncate">{user?.email}</p>
           </div>
           <button
             onClick={handleLogout}
@@ -218,7 +218,7 @@ const AppLayout: FC<AppLayoutProps> = ({ navItems, roleLabel, routeTitles = [], 
           <div className="flex items-center gap-2 sm:gap-3">
             <div className="hidden sm:flex items-center gap-2.5 pr-2 sm:pr-3 border-r border-slate-200 mr-1">
               <div className="text-right max-w-[180px]">
-                <p className="text-xs font-medium text-slate-700 truncate">{user?.email}</p>
+                <p className="text-xs font-medium text-slate-700 truncate">{user?.name || user?.email}</p>
                 <span className={`inline-block mt-0.5 text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded ${roleChipClass}`}>
                   {roleLabelFinal}
                 </span>

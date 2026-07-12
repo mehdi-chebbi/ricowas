@@ -71,4 +71,7 @@ router.delete('/users/:uid', requireAuth, requirePasswordChanged, requireAdmin, 
 /** DELETE /api/auth/users/:uid/permanent — permanently remove from DB */
 router.delete('/users/:uid/permanent', requireAuth, requirePasswordChanged, requireAdmin, authCtrl.permanentDeleteUser);
 
+/** POST /api/auth/users/:uid/unlock — clear failed login attempts & lockout */
+router.post('/users/:uid/unlock', requireAuth, requirePasswordChanged, requireAdmin, authCtrl.unlockUser);
+
 export default router;

@@ -4,6 +4,7 @@ import { noRequestService } from '../services/no-request.service';
 import { EDITABLE_STATUSES } from '../types/no-request';
 import type { NOStatus } from '../types/no-request';
 import SubmitterLayout from '../components/SubmitterLayout';
+import { useAuthStore } from '../store/auth.store';
 import type { ApiError } from '../types/auth';
 
 interface FormErrors {
@@ -17,10 +18,13 @@ const NORequestFormPage: FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Auth
+  const userName = useAuthStore((s) => s.user?.name || '');
+
   // Form state
   const [submitterName, setSubmitterName] = useState('');
   const [referenceNo, setReferenceNo] = useState('');
-  const [dateOfSubmission, setDateOfSubmission] = useState('');
+  const [dateOfSubmission, setDateOfSubmission] = useState(() => new Date().toISOString().split('T')[0]);
   const [title, setTitle] = useState('');
   const [activities, setActivities] = useState('');
   const [budgetDemanded, setBudgetDemanded] = useState('');
@@ -35,6 +39,13 @@ const NORequestFormPage: FC = () => {
   const [serverError, setServerError] = useState('');
   const [deletingDoc, setDeletingDoc] = useState<string | null>(null);
   const [docError, setDocError] = useState('');
+
+  // Auto-fill submitter name from auth (new mode only — edit mode loads from DB)
+  useEffect(() => {
+    if (!isEditMode && userName) {
+      setSubmitterName(userName);
+    }
+  }, [isEditMode, userName]);
 
   // Fetch existing data in edit mode
   useEffect(() => {
@@ -222,11 +233,9 @@ const NORequestFormPage: FC = () => {
               <input
                 type="text"
                 value={submitterName}
-                onChange={(e) => setSubmitterName(e.target.value)}
+                readOnly
                 placeholder="Nom complet"
-                className={`w-full px-4 py-2.5 rounded-xl border text-sm text-slate-800 outline-none transition-all focus:ring-3 focus:ring-brand-500/10 placeholder:text-slate-300 ${
-                  errors.submitter_name ? 'border-red-300 focus:border-red-500 bg-red-50/30' : 'border-slate-200 bg-slate-50 focus:border-brand-500 focus:bg-white'
-                }`}
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-100 text-sm text-slate-500 cursor-not-allowed"
               />
               {errors.submitter_name && <p className="text-[11px] text-red-500 mt-1">{errors.submitter_name}</p>}
             </div>

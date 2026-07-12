@@ -4,13 +4,13 @@ import type { UserRole } from '../types/auth';
 
 export const authService = {
   /** Login with email + password. */
-  async login(data: { email: string; password: string }): Promise<{ success: boolean; user: { id: number; email: string; role: UserRole; entity_code: string | null; country: string | null; must_change_password: boolean } }> {
+  async login(data: { email: string; password: string }): Promise<{ success: boolean; user: { id: number; name: string; email: string; role: UserRole; entity_code: string | null; country: string | null; must_change_password: boolean } }> {
     const res = await api.post('/auth/login', data);
     return res.data;
   },
 
   /** Get current authenticated user. */
-  async getMe(): Promise<{ authenticated: boolean; user: { id: number; email: string; role: UserRole; entity_code: string | null; country: string | null; must_change_password: boolean } }> {
+  async getMe(): Promise<{ authenticated: boolean; user: { id: number; name: string; email: string; role: UserRole; entity_code: string | null; country: string | null; must_change_password: boolean } }> {
     const res = await api.get('/auth/me');
     return res.data;
   },
@@ -57,5 +57,10 @@ export const authService = {
   /** Permanently delete a user from the database (admin only, inactive users only). */
   async permanentDeleteUser(uid: number): Promise<void> {
     await api.delete(`/auth/users/${uid}/permanent`);
+  },
+
+  /** Unlock a user (clear failed login attempts & lockout). */
+  async unlockUser(uid: number): Promise<void> {
+    await api.post(`/auth/users/${uid}/unlock`);
   },
 };

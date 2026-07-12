@@ -5,8 +5,9 @@ export class UserModel {
   /** Find a user by email (includes password_hash — use ONLY for auth checks). */
   static async findByEmail(email: string): Promise<UserWithHash | null> {
     return queryOne<UserWithHash>(
-      `SELECT id, email, password_hash, role, entity_code, country,
-              must_change_password, is_active, created_at, last_login
+      `SELECT id, name, email, password_hash, role, entity_code, country,
+              must_change_password, is_active, created_at, last_login,
+              failed_login_attempts, locked_until
        FROM users
        WHERE email = $1 AND is_active = true`,
       [email],
@@ -16,8 +17,9 @@ export class UserModel {
   /** Find a user by ID, including password_hash (use ONLY for auth checks like change-password). */
   static async findByIdWithHash(id: number): Promise<UserWithHash | null> {
     return queryOne<UserWithHash>(
-      `SELECT id, email, password_hash, role, entity_code, country,
-              must_change_password, is_active, created_at, last_login
+      `SELECT id, name, email, password_hash, role, entity_code, country,
+              must_change_password, is_active, created_at, last_login,
+              failed_login_attempts, locked_until
        FROM users
        WHERE id = $1`,
       [id],
@@ -27,8 +29,10 @@ export class UserModel {
   /** Find a user by ID (safe — no password_hash). */
   static async findById(id: number): Promise<User | null> {
     return queryOne<User>(
-      `SELECT id, email, role, entity_code, country,
-              must_change_password, is_active, created_at, last_login
+      `SELECT id, name, email, role, entity_code, country,
+              must_change_password, is_active,
+              failed_login_attempts, locked_until,
+              created_at, last_login
        FROM users
        WHERE id = $1`,
       [id],
@@ -38,8 +42,10 @@ export class UserModel {
   /** List all users (admin view). */
   static async findAll(): Promise<User[]> {
     return query<User>(
-      `SELECT id, email, role, entity_code, country,
-              must_change_password, is_active, created_at, last_login
+      `SELECT id, name, email, role, entity_code, country,
+              must_change_password, is_active,
+              failed_login_attempts, locked_until,
+              created_at, last_login
        FROM users
        ORDER BY id`,
     );
@@ -47,6 +53,7 @@ export class UserModel {
 
   /** Create a new user. Returns the created user (no password_hash). */
   static async create(
+    name: string,
     email: string,
     passwordHash: string,
     role: UserRole,
@@ -55,11 +62,13 @@ export class UserModel {
     country: string | null = null,
   ): Promise<User> {
     const rows = await query<User>(
-      `INSERT INTO users (email, password_hash, role, must_change_password, entity_code, country)
-       VALUES ($1, $2, $3, $4, $5, $6)
-       RETURNING id, email, role, entity_code, country,
-                 must_change_password, is_active, created_at, last_login`,
-      [email, passwordHash, role, mustChangePassword, entityCode, country],
+      `INSERT INTO users (name, email, password_hash, role, must_change_password, entity_code, country)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, name, email, role, entity_code, country,
+                 must_change_password, is_active,
+                 failed_login_attempts, locked_until,
+                 created_at, last_login`,
+      [name, email, passwordHash, role, mustChangePassword, entityCode, country],
     );
     return rows[0];
   }
@@ -123,10 +132,10 @@ export class UserModel {
     return parseInt(rows[0].count, 10);
   }
 
-  /** Check if an email already exists (active users only). */
+  /** Check if an email already exists (all users, including deactivated). */
   static async emailExists(email: string): Promise<boolean> {
     const rows = await query<{ count: string }>(
-      'SELECT COUNT(*) as count FROM users WHERE email = $1 AND is_active = true',
+      'SELECT COUNT(*) as count FROM users WHERE email = $1',
       [email],
     );
     return parseInt(rows[0].count, 10) > 0;
@@ -162,6 +171,22 @@ export class UserModel {
     await query(
       'UPDATE user_refresh_tokens SET revoked = true WHERE user_id = $1',
       [userId],
+    );
+  }
+
+  /** Increment failed login attempts and optionally lock the account. */
+  static async incrementFailedLogin(id: number, lockUntil: Date | null): Promise<void> {
+    await query(
+      'UPDATE users SET failed_login_attempts = failed_login_attempts + 1, locked_until = $2 WHERE id = $1',
+      [id, lockUntil],
+    );
+  }
+
+  /** Reset failed login attempts and clear lock on successful login. */
+  static async resetFailedLogin(id: number): Promise<void> {
+    await query(
+      'UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = $1',
+      [id],
     );
   }
 

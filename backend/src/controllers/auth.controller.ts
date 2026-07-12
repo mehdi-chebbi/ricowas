@@ -30,6 +30,11 @@ export const changePasswordSchema = z.object({
     .regex(/[^A-Za-z0-9]/, 'Le mot de passe doit contenir au moins un caractère spécial'),
 });
 
+// ─── Account Lockout Config ─────────────────────────────────────────────────
+
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 30 * 60 * 1000; // 30 minutes
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 /**
@@ -74,14 +79,17 @@ function clearAuthCookies(res: Response): void {
   res.clearCookie('refreshToken', { path: '/api/auth' });
 }
 
-function userResponse(user: { id: number; email: string; role: UserRole; entity_code: string | null; country: string | null; must_change_password: boolean }) {
+function userResponse(user: { id: number; name: string; email: string; role: UserRole; entity_code: string | null; country: string | null; must_change_password: boolean; failed_login_attempts?: number; locked_until?: string | null }) {
   return {
     id: user.id,
+    name: user.name,
     email: user.email,
     role: user.role,
     entity_code: user.entity_code,
     country: user.country,
     must_change_password: user.must_change_password,
+    failed_login_attempts: user.failed_login_attempts ?? 0,
+    locked_until: user.locked_until ?? null,
   };
 }
 
@@ -93,17 +101,56 @@ export async function login(req: Request, res: Response, next: NextFunction): Pr
 
     const user = await UserModel.findByEmail(email);
 
-    if (!user || !user.is_active) {
+    // Always return the same error to avoid leaking whether the account exists
+    const invalidCreds = () => {
       res.status(401).json({ error: 'Identifiants incorrects' });
+    };
+
+    if (!user || !user.is_active) {
+      invalidCreds();
       return;
     }
 
+    // Check account lockout
+    if (user.locked_until && new Date(user.locked_until) > new Date()) {
+      const remainingMs = new Date(user.locked_until).getTime() - Date.now();
+      const remainingMin = Math.ceil(remainingMs / 60_000);
+      res.status(429).json({
+        error: `Compte temporairement verrouillé. Réessayez dans ${remainingMin} minute${remainingMin > 1 ? 's' : ''}.`,
+        code: 'ACCOUNT_LOCKED',
+        retry_after_seconds: Math.ceil(remainingMs / 1000),
+      });
+      return;
+    }
+
+    // Lockout expired — reset counter so the user gets fresh attempts
+    let attempts = user.failed_login_attempts;
+    if (attempts >= MAX_FAILED_ATTEMPTS) {
+      await UserModel.resetFailedLogin(user.id);
+      attempts = 0;
+    }
     const valid = await comparePassword(password, user.password_hash);
     if (!valid) {
-      res.status(401).json({ error: 'Identifiants incorrects' });
+      const newCount = attempts + 1;
+      const shouldLock = newCount >= MAX_FAILED_ATTEMPTS;
+      const lockUntil = shouldLock ? new Date(Date.now() + LOCKOUT_DURATION_MS) : null;
+
+      await UserModel.incrementFailedLogin(user.id, lockUntil);
+
+      if (shouldLock) {
+        res.status(429).json({
+          error: `Trop de tentatives échouées. Compte verrouillé pendant 30 minutes.`,
+          code: 'ACCOUNT_LOCKED',
+          retry_after_seconds: Math.ceil(LOCKOUT_DURATION_MS / 1000),
+        });
+      } else {
+        res.status(401).json({ error: 'Identifiants incorrects' });
+      }
       return;
     }
 
+    // Successful login — reset failed attempts
+    await UserModel.resetFailedLogin(user.id);
     await UserModel.updateLastLogin(user.id);
 
     const accessToken = generateAccessToken(user.id, user.email, user.role);
@@ -280,6 +327,11 @@ export async function refreshAccessToken(req: Request, res: Response, next: Next
 const validRoles: [string, ...string[]] = ['admin', 'viewer', 'submitter'];
 
 export const createUserSchema = z.object({
+  name: z
+    .string()
+    .min(1, 'Le nom est requis')
+    .max(255)
+    .transform((s) => s.trim()),
   email: z
     .string()
     .min(1, "L'email est requis")
@@ -339,7 +391,7 @@ export async function listUsers(_req: Request, res: Response, next: NextFunction
 
 export async function createUser(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const { email, password, role, entity_code, country } = req.body;
+    const { name, email, password, role, entity_code, country } = req.body;
 
     const exists = await UserModel.emailExists(email);
     if (exists) {
@@ -352,6 +404,7 @@ export async function createUser(req: Request, res: Response, next: NextFunction
     const normalizedCountry = country && country.trim() !== '' ? country.trim() : null;
 
     const user = await UserModel.create(
+      name,
       email,
       passwordHash,
       role,
@@ -484,6 +537,22 @@ export async function permanentDeleteUser(req: Request, res: Response, next: Nex
       return;
     }
 
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function unlockUser(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const uid = parseInt(String(req.params.uid), 10);
+
+    if (isNaN(uid)) {
+      res.status(400).json({ error: 'ID invalide' });
+      return;
+    }
+
+    await UserModel.resetFailedLogin(uid);
     res.json({ success: true });
   } catch (err) {
     next(err);

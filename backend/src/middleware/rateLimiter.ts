@@ -14,9 +14,9 @@ export const loginLimiter = rateLimit({
   legacyHeaders: false,
   keyGenerator: (req) => {
     // Use IP + username combo if available to prevent lockout across users
-    const username = req.body?.username || '';
+    const email = req.body?.email || '';
     const ip = req.ip || 'unknown';
-    return `${ip}:${username}`;
+    return `${ip}:${email}`;
   },
 });
 

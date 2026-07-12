@@ -20,7 +20,7 @@ const UserManagementPage: FC = () => {
 
   // Create modal
   const [showCreate, setShowCreate] = useState(false);
-  const [createForm, setCreateForm] = useState({ email: '', password: '', role: 'viewer' as UserRole, entity_code: '', country: '' });
+  const [createForm, setCreateForm] = useState({ name: '', email: '', password: '', role: 'viewer' as UserRole, entity_code: '', country: '' });
   const [createErrors, setCreateErrors] = useState<FormErrors>({});
   const [createLoading, setCreateLoading] = useState(false);
 
@@ -32,6 +32,25 @@ const UserManagementPage: FC = () => {
 
   // General
   const [actionLoading, setActionLoading] = useState<string | null>(null);
+
+  // ─── Unlock ─────────────────────────────────────────────────────────────
+
+  const isLocked = (u: UserListItem): boolean => {
+    return u.is_active && u.locked_until && new Date(u.locked_until) > new Date() ? true : false;
+  };
+
+  const handleUnlock = async (user: UserListItem) => {
+    setActionLoading(`unlock-${user.id}`);
+    try {
+      await authService.unlockUser(user.id);
+      fetchUsers();
+    } catch (err) {
+      const apiErr = (err as { response?: { data?: ApiError } })?.response?.data;
+      alert(apiErr?.error || 'Erreur');
+    } finally {
+      setActionLoading(null);
+    }
+  };
 
   const fetchUsers = useCallback(async () => {
     try {
@@ -52,6 +71,7 @@ const UserManagementPage: FC = () => {
 
   const validateCreate = (): boolean => {
     const errs: FormErrors = {};
+    if (!createForm.name.trim()) errs.name = 'Le nom est requis';
     if (!createForm.email.trim()) errs.email = "L'email est requis";
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(createForm.email)) errs.email = 'Email invalide';
 
@@ -78,6 +98,7 @@ const UserManagementPage: FC = () => {
     setCreateLoading(true);
     try {
       await authService.createUser({
+        name: createForm.name.trim(),
         email: createForm.email.trim().toLowerCase(),
         password: createForm.password,
         role: createForm.role,
@@ -85,7 +106,7 @@ const UserManagementPage: FC = () => {
         country: createForm.role === 'submitter' ? createForm.country.trim() : undefined,
       });
       setShowCreate(false);
-      setCreateForm({ email: '', password: '', role: 'viewer', entity_code: '', country: '' });
+      setCreateForm({ name: '', email: '', password: '', role: 'viewer', entity_code: '', country: '' });
       setCreateErrors({});
       fetchUsers();
     } catch (err) {
@@ -221,6 +242,7 @@ const UserManagementPage: FC = () => {
               <table className="w-full">
                 <thead>
                   <tr className="border-b border-slate-100">
+                    <th className="text-left px-4 py-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Nom</th>
                     <th className="text-left px-4 py-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Email</th>
                     <th className="text-left px-4 py-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Rôle</th>
                     <th className="text-left px-4 py-3 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Entité</th>
@@ -234,6 +256,9 @@ const UserManagementPage: FC = () => {
                 <tbody className="divide-y divide-slate-100">
                   {users.map((u) => (
                     <tr key={u.id} className={`transition-colors ${u.is_active ? 'hover:bg-slate-50/50' : 'opacity-50 bg-slate-50/30'}`}>
+                      <td className="px-4 py-3">
+                        <p className="text-sm text-slate-800 font-medium truncate max-w-[180px]">{u.name || '—'}</p>
+                      </td>
                       <td className="px-4 py-3">
                         <p className="text-sm text-slate-800 font-medium truncate max-w-[220px]">{u.email}</p>
                         {u.must_change_password && (
@@ -255,11 +280,21 @@ const UserManagementPage: FC = () => {
                       <td className="px-4 py-3 text-xs text-slate-500">{u.entity_code || '—'}</td>
                       <td className="px-4 py-3 text-xs text-slate-500">{u.country || '—'}</td>
                       <td className="px-4 py-3">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                          u.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                        }`}>
-                          {u.is_active ? 'Actif' : 'Inactif'}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                            u.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                          }`}>
+                            {u.is_active ? 'Actif' : 'Inactif'}
+                          </span>
+                          {isLocked(u) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-100 text-red-700">
+                              <svg xmlns="http://www.w3.org/2000/svg" className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                              </svg>
+                              Verrouillé
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-500 hidden lg:table-cell">{formatDate(u.last_login)}</td>
                       <td className="px-4 py-3 text-xs text-slate-500 hidden lg:table-cell">{formatDateShort(u.created_at)}</td>
@@ -267,6 +302,18 @@ const UserManagementPage: FC = () => {
                         <div className="flex items-center justify-end gap-1">
                           {u.is_active ? (
                             <>
+                              {isLocked(u) && (
+                                <button
+                                  onClick={() => handleUnlock(u)}
+                                  disabled={actionLoading !== null}
+                                  className="p-1.5 text-slate-400 hover:text-orange-600 hover:bg-orange-50 rounded-lg transition-colors disabled:opacity-40"
+                                  title="Déverrouiller le compte"
+                                >
+                                  <svg xmlns="http://www.w3.org/2000/svg" className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 10.5V6.75a4.5 4.5 0 119 0v3.75M3.75 21.75h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H3.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
+                                  </svg>
+                                </button>
+                              )}
                               <button
                                 onClick={() => { setResetTarget(u); setNewPassword(''); setResetError(''); }}
                                 disabled={actionLoading !== null}
@@ -328,6 +375,12 @@ const UserManagementPage: FC = () => {
               {createErrors._form && (
                 <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-600">{createErrors._form}</div>
               )}
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Nom <span className="text-red-400">*</span></label>
+                <input type="text" value={createForm.name} onChange={(e) => setCreateForm({ ...createForm, name: e.target.value })} placeholder="Nom complet" className={`w-full px-4 py-2.5 rounded-xl border text-sm outline-none transition-all focus:ring-3 focus:ring-brand-500/10 placeholder:text-slate-300 ${createErrors.name ? 'border-red-300 bg-red-50/30' : 'border-slate-200 bg-slate-50 focus:border-brand-500 focus:bg-white'}`} />
+                {createErrors.name && <p className="text-[11px] text-red-500 mt-1">{createErrors.name}</p>}
+              </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1.5">Email <span className="text-red-400">*</span></label>
