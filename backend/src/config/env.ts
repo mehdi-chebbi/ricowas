@@ -12,6 +12,9 @@ const envSchema = z.object({
   CORS_ORIGIN: z.string().optional(),
   UPLOAD_DIR: z.string().default('./uploads'),
   MAX_FILE_SIZE: z.coerce.number().default(10 * 1024 * 1024), // 10MB
+  OPENROUTER_API_KEY: z.string().min(1).default('sk-or-placeholder'),
+  LLM_MODEL: z.string().default('google/gemini-2.0-flash-001'),
+  EMBEDDING_MODEL: z.string().default('Xenova/multilingual-e5-large'),
 });
 
 const parsed = envSchema.safeParse(process.env);

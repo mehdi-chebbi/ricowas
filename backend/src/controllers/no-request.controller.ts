@@ -4,6 +4,7 @@ import type { Request, Response, NextFunction } from 'express';
 import { NORequestModel } from '../models/no-request.model.js';
 import { getRelativeFilePath, getAbsoluteFilePath, deleteFilesFromDisk } from '../middleware/upload.js';
 import type { NOStatus } from '../types/no-request.js';
+import { indexNORequestDocuments, deleteNORequestEmbeddings } from '../services/rag.service.js';
 
 // ─── Validation Schemas ──────────────────────────────────────────────────────
 
@@ -215,6 +216,11 @@ export async function createNORequest(req: Request, res: Response, next: NextFun
     );
 
     res.status(201).json(noRequest);
+
+    // Trigger background embedding (fire-and-forget)
+    indexNORequestDocuments(noRequest.id).catch((err) => {
+      console.error(`[AI] Failed to index NO #${noRequest.id}:`, err);
+    });
   } catch (err) {
     next(err);
   }
@@ -281,6 +287,11 @@ export async function updateNORequest(req: Request, res: Response, next: NextFun
     // Fetch the final state (with updated documents)
     const final = await NORequestModel.findById(id);
     res.json(final);
+
+    // Trigger background re-indexing (fire-and-forget)
+    indexNORequestDocuments(id).catch((err) => {
+      console.error(`[AI] Failed to re-index NO #${id}:`, err);
+    });
   } catch (err) {
     next(err);
   }
@@ -322,6 +333,12 @@ export async function deleteNORequest(req: Request, res: Response, next: NextFun
     }
 
     await NORequestModel.delete(id);
+
+    // Clean up embeddings (fire-and-forget)
+    deleteNORequestEmbeddings(id).catch((err) => {
+      console.error(`[AI] Failed to delete embeddings for NO #${id}:`, err);
+    });
+
     res.json({ success: true });
   } catch (err) {
     next(err);
@@ -479,6 +496,11 @@ export async function deleteDocument(req: Request, res: Response, next: NextFunc
     // 1. Remove from DB array. 2. Delete file from disk (best-effort).
     await NORequestModel.removeDocuments(id, [expectedRel]);
     deleteFilesFromDisk([expectedRel]);
+
+    // Trigger background re-indexing after doc delete (fire-and-forget)
+    indexNORequestDocuments(id).catch((err) => {
+      console.error(`[AI] Failed to re-index NO #${id} after doc delete:`, err);
+    });
 
     // Return the updated NO so the frontend can refresh its document list.
     const updated = await NORequestModel.findById(id);

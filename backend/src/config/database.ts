@@ -43,6 +43,7 @@ export async function initializeSchema(): Promise<void> {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS users (
       id                  SERIAL PRIMARY KEY,
+      name                TEXT NOT NULL DEFAULT '',
       email               TEXT UNIQUE NOT NULL,
       password_hash       TEXT NOT NULL,
       role                TEXT NOT NULL DEFAULT 'viewer' CHECK(role IN ('admin','viewer','submitter')),
@@ -50,6 +51,8 @@ export async function initializeSchema(): Promise<void> {
       country             TEXT,
       must_change_password BOOLEAN NOT NULL DEFAULT true,
       is_active           BOOLEAN NOT NULL DEFAULT true,
+      failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until        TIMESTAMPTZ,
       created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       last_login          TIMESTAMPTZ
@@ -121,5 +124,35 @@ export async function initializeSchema(): Promise<void> {
     CREATE TRIGGER users_set_updated_at
       BEFORE UPDATE ON users
       FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+    -- ─── Backfill columns for existing databases ────────────────────────────
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_name = 'users' AND column_name = 'failed_login_attempts') THEN
+        ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0;
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_name = 'users' AND column_name = 'locked_until') THEN
+        ALTER TABLE users ADD COLUMN locked_until TIMESTAMPTZ;
+      END IF;
+    END $$;
+
+    -- ─── Vector extension for RAG embeddings ────────────────────────────
+    CREATE EXTENSION IF NOT EXISTS vector;
+
+    CREATE TABLE IF NOT EXISTS document_embeddings (
+      id SERIAL PRIMARY KEY,
+      no_request_id INTEGER NOT NULL REFERENCES no_requests(id) ON DELETE CASCADE,
+      document_path TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      content TEXT NOT NULL,
+      embedding vector(1024),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_doc_embeddings_no_request
+      ON document_embeddings(no_request_id);
+    CREATE INDEX IF NOT EXISTS idx_doc_embeddings_vector
+      ON document_embeddings USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
   `);
 }

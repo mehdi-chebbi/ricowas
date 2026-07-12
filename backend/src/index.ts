@@ -7,9 +7,11 @@ import authRoutes from './routes/auth.routes.js';
 import noRequestRoutes from './routes/no-request.routes.js';
 import noRequestViewerRoutes from './routes/no-request.viewer.routes.js';
 import noRequestDocumentRoutes from './routes/no-request.documents.routes.js';
+import aiRoutes from './routes/ai.routes.js';
 import { errorHandler, notFound } from './controllers/error.controller.js';
 import { env, isDev } from './config/env.js';
 import { initializeSchema } from './config/database.js';
+import { initEmbeddingWorker } from './services/embedding.service.js';
 import { UserModel } from './models/user.model.js';
 
 const app = express();
@@ -46,6 +48,7 @@ app.use('/api/no-requests/viewer', noRequestViewerRoutes);
 // so that "/:id/documents/:filename" isn't captured as "/:id".
 app.use('/api/no-requests', noRequestDocumentRoutes);
 app.use('/api/no-requests', noRequestRoutes);
+app.use('/api/ai', aiRoutes);
 
 // ─── Health Check ─────────────────────────────────────────────────────────────
 app.get('/api/health', (_req, res) => {
@@ -61,6 +64,10 @@ async function start() {
   console.log('[1/2] Initializing database schema...');
   await initializeSchema();
   console.log('  Tables ready.');
+
+  // Start loading the embedding model in the background (non-blocking)
+  console.log('[2/3] Pre-loading embedding model...');
+  initEmbeddingWorker();
 
   // Periodically purge expired refresh tokens (every hour). The cleanup method
   // is a cheap DELETE ... WHERE expires_at < NOW() so running it on a timer is

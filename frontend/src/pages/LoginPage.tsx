@@ -1,4 +1,4 @@
-import { type FC, type FormEvent, useState, useRef } from 'react';
+import { type FC, type FormEvent, useState, useRef, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../store/auth.store';
 import type { ApiError } from '../types/auth';
@@ -12,7 +12,27 @@ const LoginPage: FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
+  const [lockedInfo, setLockedInfo] = useState<{ message: string; retryAfterSeconds: number } | null>(null);
+  const [countdown, setCountdown] = useState(0);
   const [loading, setLoading] = useState(false);
+
+  // Countdown timer for account lockout
+  useEffect(() => {
+    if (countdown <= 0) {
+      setLockedInfo(null);
+      return;
+    }
+    const timer = setInterval(() => {
+      setCountdown((prev) => {
+        if (prev <= 1) {
+          setLockedInfo(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [countdown]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -29,12 +49,19 @@ const LoginPage: FC = () => {
     }
 
     setLoading(true);
+    setLockedInfo(null);
     try {
       await login(email.trim(), password);
       navigate('/');
     } catch (err) {
-      const apiErr = (err as { response?: { data?: ApiError } })?.response?.data;
-      setError(apiErr?.error || 'Erreur de connexion');
+      const apiErr = (err as { response?: { data?: ApiError; status?: number } })?.response?.data;
+      if (apiErr?.code === 'ACCOUNT_LOCKED') {
+        setLockedInfo({ message: apiErr.error, retryAfterSeconds: apiErr.retry_after_seconds || 0 });
+        setCountdown(apiErr.retry_after_seconds || 0);
+        setError('');
+      } else {
+        setError(apiErr?.error || 'Erreur de connexion');
+      }
       setPassword('');
     } finally {
       setLoading(false);
@@ -64,7 +91,30 @@ const LoginPage: FC = () => {
             Entrez vos identifiants pour accéder à la plateforme
           </p>
 
-          {error && (
+          {lockedInfo && (
+            <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-4 mb-5">
+              <div className="flex items-start gap-3">
+                <div className="shrink-0 mt-0.5">
+                  <svg xmlns="http://www.w3.org/2000/svg" className="w-5 h-5 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+                  </svg>
+                </div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold text-red-700">Compte verrouillé</p>
+                  <p className="text-sm text-red-600 mt-0.5">
+                    {lockedInfo.message}
+                  </p>
+                  {countdown > 0 && (
+                    <p className="text-xs text-red-500 mt-1.5 font-mono tabular-nums">
+                      Réessayez dans {Math.floor(countdown / 60)}:{String(countdown % 60).padStart(2, '0')}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {error && !lockedInfo && (
             <div className="bg-red-50 border border-red-200 rounded-lg px-4 py-3 text-sm text-red-600 mb-5">
               {error}
             </div>

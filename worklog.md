@@ -218,3 +218,75 @@ Target: React 19 + Express + PostgreSQL + Tailwind CSS, Docker Compose deploymen
 - **Production hardening:** NOT done. `docker-compose.yml` has hardcoded dev secrets: `POSTGRES_PASSWORD: ricowas_dev_2024`, `JWT_SECRET: ricowas-jwt-access-secret-do-not-use-in-production-32ch`, `JWT_REFRESH_SECRET: ...`. Should come from `.env` file / env vars.
 - **Auto-generate reference numbers per entity:** NOT done. Currently `reference_no` is a free-text required field in the form (submitter types it manually). The schema has no entity table yet (#4 not done), so this can't be fully implemented until entities exist. Could do a partial version (timestamp-based) but the real intent is per-entity sequential numbering (e.g. `OSS-001`, `OSS-002`).
 - **Auto-fill submitter info from user profile:** NOT done. The NO form's `submitter_name` field is empty on create — submitter must type it every time. The user profile has email (and for submitters, entity_code + country), but NO `submitter_name` field exists on the user. Needs: either add a `full_name` column to users, or derive from email.
+
+### 13. AI/RAG System (Backend)
+
+**Dependencies added**
+- `@huggingface/transformers` — local embedding model (ONNX runtime)
+- `pdf-parse` — PDF text extraction (class-based API: `PDFParse({ data: buf })`)
+- `mammoth` — Word (.docx) text extraction
+- `openai` — OpenAI-compatible client for OpenRouter LLM calls
+- `@types/pdf-parse` — dev type definitions
+
+**Config** (`src/config/env.ts`)
+- Added: `OPENROUTER_API_KEY`, `LLM_MODEL` (default: `google/gemini-2.0-flash-001`), `EMBEDDING_MODEL` (default: `Xenova/paraphrase-multilingual-MiniLM-L12-v2`)
+
+**Database** (`src/config/database.ts`)
+- Added `CREATE EXTENSION IF NOT EXISTS vector` (pgvector)
+- Added `document_embeddings` table: `id`, `no_request_id` (FK → no_requests), `document_path`, `chunk_index`, `content`, `embedding vector(384)`, `created_at`
+- Added indexes: `idx_doc_embeddings_no_request` (B-tree on no_request_id), `idx_doc_embeddings_vector` (IVFFlat on embedding, cosine ops, 100 lists)
+
+**Utilities**
+- `src/utils/document-extractor.ts` — `extractText(filePath)` handles `.pdf` (via `PDFParse` class) and `.docx` (via `mammoth.extractRawText`), returns empty string for other types or on error
+- `src/utils/chunker.ts` — `chunkText(text, { maxChunkSize, overlap })` splits on paragraph → sentence → word boundaries with overlap, filters chunks < 50 chars, returns `{ text, index }[]`
+
+**Services**
+- `src/workers/embedding.worker.ts` — Worker thread that loads the HuggingFace embedding model once, listens for `{ type: 'embed', chunks }` messages, returns `{ type: 'result', embeddings }` via `parentPort`
+- `src/services/embedding.service.ts` — Singleton worker manager. Exports `embedChunks(chunks)` (sends to worker, returns `number[][]`) and `isReady()`
+- `src/services/llm.service.ts` — OpenRouter LLM client via `openai` npm package. Exports `askLLM(systemPrompt, userMessage)`
+- `src/services/rag.service.ts` — RAG orchestrator:
+  - `indexNORequestDocuments(noRequestId)` — extracts text from all NO docs, chunks, embeds, inserts into `document_embeddings`
+  - `deleteNORequestEmbeddings(noRequestId)` — deletes all embeddings for an NO
+  - `askAboutNO(noRequestId, question)` — embeds question, cosine similarity search (top 5), builds context, calls LLM, returns `{ answer, sources }`
+  - `getEmbeddingStatus(noRequestId)` — returns `{ indexed, chunkCount }`
+
+**Controller & Routes**
+- `src/controllers/ai.controller.ts` — `askQuestion` (POST, validates `{ question }` via zod) and `getStatus` (GET)
+- `src/routes/ai.routes.ts` — `POST /:noId/ask`, `GET /:noId/status`, both behind `requireAuth`
+- Mounted in `src/index.ts` as `/api/ai`
+
+**NO Request Controller Integration** (`src/controllers/no-request.controller.ts`)
+- `createNORequest` — triggers `indexNORequestDocuments()` fire-and-forget after 201 response
+- `updateNORequest` — triggers `indexNORequestDocuments()` fire-and-forget after JSON response
+- `deleteNORequest` — triggers `deleteNORequestEmbeddings()` fire-and-forget after DB delete, before response
+- `deleteDocument` — triggers `indexNORequestDocuments()` fire-and-forget after removing doc from DB
+
+**Design Notes**
+- Embedding vector inserted as `'[' + embedding.join(',') + ']'` string cast to `::vector`
+- Similarity search uses `<=>` (cosine distance) with `$1::vector` parameter casting
+- Worker thread uses singleton pattern — only one worker ever created
+- French-language system prompt for the LLM assistant
+- All RAG operations are fire-and-forget (don't block HTTP responses)
+---
+Task ID: 6
+Agent: main
+Task: Frontend AI chat modal, IA button, docker-compose + Dockerfile updates
+
+Work Log:
+- Created `frontend/src/services/ai.service.ts` — ask + getStatus API calls
+- Created `frontend/src/components/AIChatModal.tsx` — full chat modal with:
+  - Embedding status badge (green = indexed, amber = indexing)
+  - Chat message bubbles (user right, assistant left)
+  - Loading animation (bouncing dots)
+  - Auto-scroll, auto-focus input
+- Updated `frontend/src/pages/viewer/ViewerNOsPage.tsx` — added violet sparkle IA button per row, Fragment wrapper, AIChatModal render
+- Updated `docker-compose.yml` — postgres image → `pgvector/pgvector:pg16`, added OPENROUTER_API_KEY, LLM_MODEL, EMBEDDING_MODEL env vars
+- Created `backend/scripts/download-model.ts` — pre-download script for embedding model cache
+- Updated `backend/Dockerfile` — added `bun run scripts/download-model.ts` step for model pre-download
+- Cleaned node_modules (1.6M total project size)
+
+Stage Summary:
+- Complete AI RAG feature: backend services + frontend UI + infra config
+- Viewer can click IA button on any NO row to open AI chat modal
+- Documents auto-indexed on upload/update, deleted on NO/doc delete
+- pgvector for vector storage, transformers.js for local embeddings, OpenRouter for LLM

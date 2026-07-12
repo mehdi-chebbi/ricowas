@@ -2,7 +2,7 @@ services:
 
   # ─── PostgreSQL ──────────────────────────────────────────────────────────────
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
       POSTGRES_USER: ricowas
@@ -35,6 +35,9 @@ services:
       CORS_ORIGIN: http://localhost
       UPLOAD_DIR: /app/uploads
       MAX_FILE_SIZE: "10485760"
+      OPENROUTER_API_KEY: xxxxxxxxxxxxxxxxx
+      LLM_MODEL: qwen/qwen3-235b-a22b-2507
+      EMBEDDING_MODEL: Xenova/multilingual-e5-large
     volumes:
       - ./backend/uploads:/app/uploads
     depends_on:
